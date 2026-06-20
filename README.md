@@ -1,20 +1,58 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
 
-# Run and deploy your AI Studio app
+# PharmaCare
 
-This contains everything you need to run your app locally.
+A full-stack Pharmacy Management System with role-based dashboards, smart prescription handling, inventory management, billing, and server-side Gemini integration.
 
-View your app in AI Studio: https://ai.studio/apps/bb76be1a-2972-4d69-9eaf-bfbafdf72b29
+## Features
 
-## Run Locally
+- Role-based interface for Admin, Staff, and Customer workflows
+- Medicine inventory tracking with low-stock and expiry alerts
+- Prescription upload and verification pipeline
+- Dynamic order billing and invoice generation
+- Gemini API integration for prescription extraction and analysis
+- Express backend with seeded pharmacy data and local persistence
 
-**Prerequisites:**  Node.js
+## Quick Start
+
+### Prerequisites
+
+- Node.js installed
+- `npm` available in your shell
+
+### Install dependencies
+
+```bash
+npm install
+```
+
+### Configure environment
+
+Create a `.env` file in the project root 
 
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+### Run locally
+
+```bash
+npm run dev
+```
+
+Open the app in the browser at `http://localhost:3000`.
+
+## Build and run production
+
+```bash
+npm run build
+npm start
+```
+
+## Project structure
+
+- `server.ts` — Express backend, API routes, and Gemini client initialization
+- `src/` — React frontend code and role dashboards
+- `data/` — Local database file seeded with pharmacy data
+- `package.json` — Scripts and dependencies
+
+## Notes
+
+- If the seeded data file is missing, the app initializes a default pharmacy dataset automatically.
+- The app is designed for local development and demo purposes.
