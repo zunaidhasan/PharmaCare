@@ -1,0 +1,75 @@
+{
+  "system_config": {
+    "currency": "USD",
+    "roles_allowed": ["Admin", "Staff", "Customer"]
+  },
+  "inventory": [
+    {
+      "sku": "RX-AMOX-500",
+      "medicine_name": "Amoxicillin",
+      "dosage": "500mg",
+      "category": "Antibiotic",
+      "stock_level": 1420,
+      "reorder_point": 200,
+      "unit_price": 12.50,
+      "requires_prescription": true,
+      "generic_fallback": {
+        "available": true,
+        "alternative_sku": "RX-AMOX-GEN",
+        "price_difference_percentage": -20.0
+      }
+    },
+    {
+      "sku": "OTC-VITC-1000",
+      "medicine_name": "Vitamin C",
+      "dosage": "1000mg",
+      "category": "Supplements",
+      "stock_level": 85,
+      "reorder_point": 100,
+      "unit_price": 8.15,
+      "requires_prescription": false,
+      "generic_fallback": {
+        "available": false,
+        "alternative_sku": null,
+        "price_difference_percentage": 0
+      }
+    }
+  ],
+  "prescriptions": [
+    {
+      "prescription_id": "RX-99201",
+      "customer_id": "CUST-4402",
+      "uploaded_at": "2026-06-21T04:15:00Z",
+      "status": "Pending_Verification",
+      "file_url": "https://storage.provider.com/rx/99201.pdf",
+      "verification_metrics": {
+        "signature_found": false,
+        "matched_inventory_skus": ["RX-AMOX-500"]
+      }
+    }
+  ],
+  "billing_transactions": [
+    {
+      "invoice_id": "INV-2026-001",
+      "operator_id": "STAFF-02",
+      "timestamp": "2026-06-21T03:30:00Z",
+      "items": [
+        {
+          "sku": "OTC-VITC-1000",
+          "quantity": 2,
+          "price_per_unit": 8.15
+        }
+      ],
+      "discount_applied": {
+        "promo_tag": "HEALTH10",
+        "amount": 1.63
+      },
+      "total_amount": 14.67,
+      "payment_status": "Paid"
+    }
+  ],
+  "analytics_snapshot": {
+    "total_revenue_ytd": 45200.00,
+    "prescription_verification_ratio": 0.88
+  }
+}
