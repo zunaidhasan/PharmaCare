@@ -1,6 +1,7 @@
 import express from "express";
 import fs from "fs";
 import path from "path";
+import cors from "cors";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
@@ -21,11 +22,35 @@ const app = express();
 const PORT = 3000;
 
 // Setup body limit for uploaded image binary data
+
 app.use(express.json({ limit: "15mb" }));
 app.use(express.urlencoded({ extended: true, limit: "15mb" }));
+app.use(cors());
 
-const DB_DIR = path.join(process.cwd(), "data");
-const DB_FILE = path.join(DB_DIR, "pharmacy.json");
+// Resolve a robust data directory path. Try multiple candidates so the
+// server works regardless of current working directory when launched.
+function resolveDataFile() {
+  const candidates = [
+    path.join(process.cwd(), "data"),
+    path.join(path.dirname(new URL(import.meta.url).pathname), "data"),
+    path.join(process.cwd(), "src", "data"),
+  ];
+
+  for (const dir of candidates) {
+    try {
+      if (fs.existsSync(dir)) return path.join(dir, "pharmacy.json");
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  const fallback = path.join(process.cwd(), "data");
+  if (!fs.existsSync(fallback)) fs.mkdirSync(fallback, { recursive: true });
+  return path.join(fallback, "pharmacy.json");
+}
+
+const DB_FILE = resolveDataFile();
+const DB_DIR = path.dirname(DB_FILE);
 
 // Ensure DB directory and seed file exist
 function initializeDatabase() {
@@ -295,7 +320,88 @@ initializeDatabase();
 function readDb() {
   try {
     const raw = fs.readFileSync(DB_FILE, "utf-8");
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+
+    // Normalize legacy schema variants to the app's expected shape
+    // Current app expects: { medicines: [], prescriptions: [], invoices: [] }
+    let normalized = parsed;
+
+    const looksLikeNew = parsed && (parsed.medicines || parsed.prescriptions || parsed.invoices);
+    if (!looksLikeNew) {
+      normalized = {
+        medicines: [],
+        prescriptions: [],
+        invoices: [],
+      };
+
+      // Map `inventory` -> `medicines`
+      if (Array.isArray(parsed.inventory)) {
+        normalized.medicines = parsed.inventory.map((it: any) => ({
+          id: it.sku || it.id || `med-${Math.random().toString(36).slice(2,8)}`,
+          name: it.medicine_name || it.name || "Unknown",
+          genericName: it.generic_name || "",
+          category: it.category || "",
+          strength: it.dosage || it.strength || "",
+          form: it.form || "",
+          stock: Number(it.stock_level || it.stock || 0),
+          minStock: Number(it.reorder_point || it.minStock || 0),
+          price: Number(it.unit_price || it.price || 0),
+          expiryDate: it.expiry_date || it.expiryDate || "",
+          shelfLocation: it.shelf || it.shelfLocation || "",
+          requiresPrescription: Boolean(it.requires_prescription || it.requiresPrescription || false),
+          sideEffects: it.sideEffects || it.side_effects || "",
+        }));
+      }
+
+      // Map `prescriptions` if available (may already match)
+      if (Array.isArray(parsed.prescriptions)) {
+        normalized.prescriptions = parsed.prescriptions.map((p: any) => ({
+          id: p.prescription_id || p.id || `pres-${Math.random().toString(36).slice(2,8)}`,
+          customerName: p.customer_name || p.customer || p.customer_id || "",
+          doctorName: p.doctor_name || p.doctor || "",
+          date: p.uploaded_at || p.date || "",
+          imageUrl: p.file_url || p.imageUrl || "",
+          extractedDetails: p.extractedDetails || p.matched_inventory_skus || [],
+          status: (p.status || p.status_text || "pending").toLowerCase(),
+          notes: p.notes || "",
+        }));
+      }
+
+      // Map `billing_transactions` -> `invoices`
+      if (Array.isArray(parsed.billing_transactions)) {
+        normalized.invoices = parsed.billing_transactions.map((inv: any) => ({
+          id: inv.invoice_id || inv.id || `inv-${Math.random().toString(36).slice(2,8)}`,
+          invoiceNumber: inv.invoice_number || inv.invoice_id || "",
+          customerName: inv.customer_name || inv.customer || "",
+          customerPhone: inv.customer_phone || inv.customerPhone || "",
+          date: inv.timestamp || inv.date || "",
+          items: (inv.items || []).map((it: any) => ({
+            medicineId: it.sku || it.medicineId || "",
+            name: it.name || it.medicine_name || "",
+            price: Number(it.price_per_unit || it.price || 0),
+            qty: Number(it.quantity || it.qty || 0),
+            total: Number((it.price_per_unit || it.price || 0) * (it.quantity || it.qty || 0)),
+          })),
+          subtotal: Number(inv.subtotal || inv.sub_total || 0),
+          tax: Number(inv.tax || 0),
+          discount: Number((inv.discount_applied && inv.discount_applied.amount) || inv.discount || 0),
+          total: Number(inv.total_amount || inv.total || 0),
+          status: (inv.payment_status || inv.status || "pending").toLowerCase(),
+          paymentMethod: inv.payment_method || inv.paymentMethod || "",
+          servedBy: inv.operator_id || inv.servedBy || "",
+        }));
+      }
+
+      // If normalization changed the structure, persist it back to disk to avoid repeated migrations
+      try {
+        fs.writeFileSync(DB_FILE, JSON.stringify(normalized, null, 2), "utf-8");
+        console.log("Migrated legacy DB schema to normalized shape.");
+      } catch (e) {
+        console.error("Failed to persist normalized DB file:", e);
+      }
+    }
+
+    return normalized;
   } catch (error) {
     console.error("Error reading database:", error);
     return { medicines: [], prescriptions: [], invoices: [] };
