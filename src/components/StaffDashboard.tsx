@@ -1,85 +1,100 @@
 import React, { useState, useMemo } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { 
-  Plus, Trash2, Search, Smartphone, ShoppingCart, User, Receipt, 
-  Check, Printer, ArrowLeftRight, CreditCard, DollarSign, Activity, X 
+import {
+  Search,
+  Trash2,
+  Printer,
+  Check,
+  X,
+  Plus,
+  MapPin,
+  CreditCard,
+  Banknote,
+  Smartphone,
 } from "lucide-react";
-import { Medicine, Invoice, OrderItem } from "../types";
+import { Medicine, Invoice, OrderItem, Prescription } from "../types";
+
+export type StaffSection = "pos" | "invoices" | "prescriptions" | "lookup";
 
 interface StaffDashboardProps {
+  section: StaffSection;
   medicines: Medicine[];
   invoices: Invoice[];
-  onAddOrder: (invoice: any) => void;
+  prescriptions: Prescription[];
+  staffName: string;
   isSyncing: boolean;
+  onAddOrder: (invoicePayload: {
+    customerName: string;
+    customerPhone: string;
+    items: OrderItem[];
+    discount: number;
+    paymentMethod: "Cash" | "Card" | "Mobile Pay";
+  }) => Promise<boolean>;
+  onUpdateInvoiceStatus: (id: string, status: "paid" | "pending" | "cancelled") => void;
+  onVerifyPrescription: (id: string, status: "verified" | "rejected" | "filled") => void;
+  onNotify: (message: string, tone?: "success" | "error") => void;
 }
 
 export default function StaffDashboard({
+  section,
   medicines,
   invoices,
+  prescriptions,
+  staffName,
+  isSyncing,
   onAddOrder,
-  isSyncing
+  onUpdateInvoiceStatus,
+  onVerifyPrescription,
+  onNotify,
 }: StaffDashboardProps) {
-  // Billing form state
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [selectedItems, setSelectedItems] = useState<OrderItem[]>([]);
   const [discountField, setDiscountField] = useState(0);
   const [paymentMethod, setPaymentMethod] = useState<"Cash" | "Card" | "Mobile Pay">("Cash");
-  const [servedBy, setServedBy] = useState("Pharmacist Emma Watson");
 
-  // Filter state for invoice search log
-  const [invoiceSearch, setInvoiceSearch] = useState("");
-
-  // Medicine selection search
-  const [medSearchInput, setMedSearchInput] = useState("");
+  const [medSearch, setMedSearch] = useState("");
   const [activeCategory, setActiveCategory] = useState("All");
+  const [invoiceSearch, setInvoiceSearch] = useState("");
+  const [activeInvoice, setActiveInvoice] = useState<Invoice | null>(null);
 
-  // Selected invoice for detail preview modal
-  const [activeInvoiceDetails, setActiveInvoiceDetails] = useState<Invoice | null>(null);
+  const categories = useMemo(
+    () => ["All", ...Array.from(new Set(medicines.map((m) => m.category)))],
+    [medicines]
+  );
 
-  // Filter medicines for billing search
   const filteredMeds = useMemo(() => {
+    const q = medSearch.toLowerCase();
     return medicines.filter((m) => {
-      const matchSearch = 
-        m.name.toLowerCase().includes(medSearchInput.toLowerCase()) ||
-        m.genericName.toLowerCase().includes(medSearchInput.toLowerCase());
+      const matchSearch = m.name.toLowerCase().includes(q) || m.genericName.toLowerCase().includes(q);
       const matchCat = activeCategory === "All" || m.category === activeCategory;
-      const hasStock = m.stock > 0;
-      return matchSearch && matchCat && hasStock;
+      return matchSearch && matchCat && (section === "lookup" || m.stock > 0);
     });
-  }, [medicines, medSearchInput, activeCategory]);
+  }, [medicines, medSearch, activeCategory, section]);
 
-  const categories = useMemo(() => {
-    const list = new Set(medicines.map((m) => m.category));
-    return ["All", ...Array.from(list)];
-  }, [medicines]);
-
-  // Billing calculation values
   const billCalc = useMemo(() => {
     const subtotal = selectedItems.reduce((sum, item) => sum + item.total, 0);
-    const tax = Number((subtotal * 0.05).toFixed(2)); // 5% VAT tax
-    const discount = Number(discountField);
+    const tax = Number((subtotal * 0.05).toFixed(2));
+    const discount = Math.max(0, Number(discountField) || 0);
     const total = Number(Math.max(0, subtotal + tax - discount).toFixed(2));
     return { subtotal, tax, discount, total };
   }, [selectedItems, discountField]);
 
-  // Billing Item actions
   const handleAddItem = (med: Medicine) => {
-    const existingIndex = selectedItems.findIndex((item) => item.medicineId === med.id);
-    
-    if (existingIndex >= 0) {
-      const existingItem = selectedItems[existingIndex];
-      if (existingItem.qty >= med.stock) {
-        alert(`Cannot add more. Only ${med.stock} units are currently in stock.`);
+    const existingIdx = selectedItems.findIndex((item) => item.medicineId === med.id);
+    if (existingIdx >= 0) {
+      const existing = selectedItems[existingIdx];
+      if (existing.qty >= med.stock) {
+        onNotify(`Only ${med.stock} units of ${med.name} are currently available.`, "error");
         return;
       }
-      const updated = [...selectedItems];
-      updated[existingIndex] = {
-        ...existingItem,
-        qty: existingItem.qty + 1,
-        total: (existingItem.qty + 1) * med.price
+      const next = [...selectedItems];
+      next[existingIdx] = {
+        ...existing,
+        qty: existing.qty + 1,
+        total: Number(((existing.qty + 1) * med.price).toFixed(2)),
       };
-      setSelectedItems(updated);
+      setSelectedItems(next);
     } else {
       setSelectedItems([
         ...selectedItems,
@@ -88,545 +103,655 @@ export default function StaffDashboard({
           name: `${med.name} (${med.strength})`,
           price: med.price,
           qty: 1,
-          total: med.price
-        }
+          total: med.price,
+        },
       ]);
     }
   };
 
-  const handleUpdateQty = (medicineId: string, newQtyRaw: string) => {
-    const med = medicines.find(m => m.id === medicineId);
+  const handleUpdateQty = (medicineId: string, raw: string) => {
+    const med = medicines.find((m) => m.id === medicineId);
     if (!med) return;
-
-    const newQty = parseInt(newQtyRaw) || 0;
-    if (newQty <= 0) {
-      handleRemoveItem(medicineId);
+    const qty = parseInt(raw, 10) || 0;
+    if (qty <= 0) {
+      setSelectedItems((prev) => prev.filter((i) => i.medicineId !== medicineId));
       return;
     }
-
-    if (newQty > med.stock) {
-      alert(`Cannot exceed available stock level of ${med.stock} units.`);
+    if (qty > med.stock) {
+      onNotify(`Cannot exceed available stock of ${med.stock} units.`, "error");
       return;
     }
-
-    setSelectedItems(
-      selectedItems.map((item) => {
-        if (item.medicineId === medicineId) {
-          return {
-            ...item,
-            qty: newQty,
-            total: newQty * item.price
-          };
-        }
-        return item;
-      })
+    setSelectedItems((prev) =>
+      prev.map((item) =>
+        item.medicineId === medicineId
+          ? { ...item, qty, total: Number((qty * item.price).toFixed(2)) }
+          : item
+      )
     );
   };
 
-  const handleRemoveItem = (id: string) => {
-    setSelectedItems(selectedItems.filter((i) => i.medicineId !== id));
-  };
-
-  // Checkout and send order to backend
-  const handleCheckout = (e: React.FormEvent) => {
+  const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     if (selectedItems.length === 0) {
-      alert("Please add at least one medicine item to generate a bill.");
+      onNotify("Add at least one medicine before generating an invoice.", "error");
       return;
     }
 
-    const payload = {
-      customerName: customerName || "Anonymous Patient",
-      customerPhone: customerPhone || "+1 (555) 000-0000",
-      date: new Date("2026-06-20").toISOString().split("T")[0],
+    const ok = await onAddOrder({
+      customerName: customerName.trim() || "Walk-in Patient",
+      customerPhone: customerPhone.trim(),
       items: selectedItems,
-      subtotal: billCalc.subtotal,
-      tax: billCalc.tax,
       discount: billCalc.discount,
-      total: billCalc.total,
-      status: "paid" as const,
-      paymentMethod: paymentMethod,
-      servedBy: servedBy
-    };
+      paymentMethod,
+    });
 
-    // Callback triggers atomic stock deduction on server database also!
-    onAddOrder(payload);
-
-    // Reset local billing desk state
-    setCustomerName("");
-    setCustomerPhone("");
-    setSelectedItems([]);
-    setDiscountField(0);
-    setPaymentMethod("Cash");
+    if (ok) {
+      setCustomerName("");
+      setCustomerPhone("");
+      setSelectedItems([]);
+      setDiscountField(0);
+      setPaymentMethod("Cash");
+    }
   };
 
   const filteredInvoices = useMemo(() => {
-    return invoices.filter((inv) => {
-      const term = invoiceSearch.toLowerCase();
-      return (
-        inv.customerName.toLowerCase().includes(term) ||
-        inv.invoiceNumber.toLowerCase().includes(term) ||
-        inv.customerPhone.includes(term)
+    const q = invoiceSearch.toLowerCase();
+    return [...invoices]
+      .reverse()
+      .filter(
+        (inv) =>
+          inv.customerName.toLowerCase().includes(q) ||
+          inv.invoiceNumber.toLowerCase().includes(q) ||
+          inv.customerPhone.toLowerCase().includes(q)
       );
-    }).reverse(); // Latest first
   }, [invoices, invoiceSearch]);
 
-  const handlePrintMock = () => {
-    window.print();
-  };
-
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <div className="space-y-6">
+      {/* POINT OF SALE SECTION */}
+      {section === "pos" && (
+        <>
+          <div>
+            <h1 className="text-2xl font-bold tracking-[-0.02em] text-[#0F1F24]">
+              Point of Sale Dispensing
+            </h1>
+            <p className="text-sm text-[#5C7077] mt-0.5">
+              Select in-stock medicines to build a server-verified checkout slip
+            </p>
+          </div>
 
-      {/* POS Billing dynamic compilation Desk - 7 Columns */}
-      <div className="lg:col-span-7 space-y-6">
-        
-        {/* Medicine items quick browser */}
-        <div className="bg-slate-950/40 backdrop-blur-md border border-white/10 rounded-2xl p-5 shadow-xl space-y-4 relative overflow-hidden">
-          <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-emerald-500/30 via-teal-500/20 to-transparent" />
-          
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h3 className="font-extrabold text-white text-sm tracking-tight flex items-center gap-1.5">
-                <ShoppingCart className="h-4 w-4 text-emerald-450" />
-                POS Dispensation Registry
-              </h3>
-              <p className="text-[11px] text-slate-400 font-medium">Click medicines to compile a customer checkout slip</p>
-            </div>
-
-            {/* Quick selectors */}
-            <div className="flex bg-slate-950/60 p-0.5 rounded-lg border border-white/5">
-              {categories.map((cat) => (
-                <button
-                  key={cat}
-                  onClick={() => setActiveCategory(cat)}
-                  className={`text-[10px] font-bold px-2.5 py-1 rounded-md transition-all cursor-pointer ${
-                    activeCategory === cat 
-                      ? "bg-gradient-to-r from-emerald-500/20 to-teal-500/20 border border-emerald-500/30 text-emerald-300 shadow-xs" 
-                      : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
-                  }`}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Catalog browser */}
+            <div className="lg:col-span-7 bg-white border border-[#DCE4E8] rounded-xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+                <div className="flex items-center gap-2 px-3 py-2 bg-[#F7F9FA] border border-[#DCE4E8] rounded-lg flex-1 focus-within:border-[#0D6E64] focus-within:bg-white">
+                  <Search className="h-4 w-4 text-[#5C7077] shrink-0" />
+                  <input
+                    type="text"
+                    placeholder="Search brand or generic medicine..."
+                    value={medSearch}
+                    onChange={(e) => setMedSearch(e.target.value)}
+                    className="text-sm bg-transparent outline-none w-full text-[#0F1F24] placeholder-[#8A9AA3]"
+                  />
+                </div>
+                <select
+                  value={activeCategory}
+                  onChange={(e) => setActiveCategory(e.target.value)}
+                  className="px-3 py-2 text-sm bg-white border border-[#DCE4E8] rounded-lg text-[#0F1F24] focus:outline-none focus:border-[#0D6E64] cursor-pointer"
                 >
-                  {cat}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Quick Search */}
-          <div className="flex items-center gap-2 bg-slate-900/50 border border-white/10 focus-within:border-emerald-500/30 rounded-xl px-3 py-1.5 text-xs">
-            <Search className="h-4 w-4 text-slate-400 shrink-0" />
-            <input
-              type="text"
-              placeholder="Filter active stocks by generic or brand..."
-              value={medSearchInput}
-              onChange={(e) => setMedSearchInput(e.target.value)}
-              className="text-xs text-slate-200 placeholder-slate-500 bg-transparent outline-hidden w-full"
-            />
-          </div>
-
-          {/* Medicine Cards Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-72 overflow-y-auto pr-1">
-            {filteredMeds.length === 0 ? (
-              <p className="p-6 text-center text-slate-450 text-xs w-full col-span-2 font-medium">
-                No medication matching the criteria is in-stock.
-              </p>
-            ) : (
-              filteredMeds.map((med) => {
-                const isRx = med.requiresPrescription;
-                return (
-                  <button
-                    type="button"
-                    key={med.id}
-                    onClick={() => handleAddItem(med)}
-                    className="p-3 text-left bg-white/5 border border-white/5 hover:border-emerald-500/30 hover:bg-white/10 rounded-xl transition-all cursor-pointer shadow-sm group flex flex-col justify-between"
-                  >
-                    <div className="w-full flex items-start justify-between">
-                      <div>
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-extrabold text-slate-200 text-xs tracking-tight group-hover:text-emerald-300 transition-colors">{med.name}</span>
-                          <span className="text-[9px] font-bold bg-slate-950/60 text-slate-300 border border-white/5 px-1.5 rounded-sm">{med.strength}</span>
-                        </div>
-                        <span className="text-[10px] italic text-slate-400 block font-medium mt-0.5">{med.genericName}</span>
-                      </div>
-                      <span className="font-bold text-white text-xs">${med.price.toFixed(2)}</span>
-                    </div>
-
-                    <div className="flex items-center justify-between mt-3 text-[10px] w-full pt-1.5 border-t border-white/10">
-                      <span className="text-slate-400 font-semibold">Stock: <span className="text-emerald-400 font-extrabold">{med.stock}</span> units</span>
-                      <div className="flex items-center gap-1.5">
-                        {isRx && (
-                          <span className="text-[8px] font-black bg-rose-500/10 text-rose-300 border border-rose-500/20 px-1.5 py-0.5 rounded-sm animate-pulse">
-                            Rx Req
-                          </span>
-                        )}
-                        <span className="text-[9px] text-emerald-400 font-bold group-hover:underline flex items-center gap-0.5">
-                          + Add
-                        </span>
-                      </div>
-                    </div>
-                  </button>
-                );
-              })
-            )}
-          </div>
-
-        </div>
-
-        {/* Selected bill items compiled sheet */}
-        <div className="bg-slate-950/40 backdrop-blur-md border border-white/10 rounded-2xl p-5 shadow-xl space-y-4 relative overflow-hidden">
-          <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-teal-500/30 via-emerald-500/10 to-transparent" />
-          <h4 className="font-bold text-slate-200 text-xs uppercase tracking-wider">Checkout Slip Items</h4>
-          
-          <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
-            {selectedItems.length === 0 ? (
-              <div className="py-8 text-center text-slate-400 text-xs font-medium border border-dashed border-white/10 rounded-xl bg-slate-900/10">
-                No items added yet. Click on meds above to start preparing invoice.
+                  {categories.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat === "All" ? "All classes" : cat}
+                    </option>
+                  ))}
+                </select>
               </div>
-            ) : (
-              selectedItems.map((item) => (
-                <div key={item.medicineId} className="flex items-center justify-between gap-4 p-2.5 bg-white/5 border border-white/10 rounded-xl text-xs hover:bg-white/10 transition-colors">
-                  <div className="grow">
-                    <h5 className="font-semibold text-slate-200">{item.name}</h5>
-                    <span className="text-[10px] text-slate-450">Unit Price: <span className="font-semibold text-slate-300">${item.price.toFixed(2)}</span></span>
-                  </div>
 
-                  <div className="flex items-center gap-3 shrink-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] text-slate-400 font-bold">Qty:</span>
-                      <input
-                        type="number"
-                        value={item.qty}
-                        onChange={(e) => handleUpdateQty(item.medicineId, e.target.value)}
-                        className="w-12 border border-white/10 rounded-lg p-1 font-mono text-center text-xs font-bold text-white bg-slate-900/50 focus:border-emerald-500/30 focus:outline-hidden"
-                        min="1"
-                      />
-                    </div>
-                    <span className="font-mono font-bold text-slate-200 min-w-[64px] text-right">${item.total.toFixed(2)}</span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[500px] overflow-y-auto pr-1">
+                {filteredMeds.length === 0 ? (
+                  <p className="col-span-2 py-12 text-center text-sm text-[#5C7077]">
+                    No in-stock medicines match your search.
+                  </p>
+                ) : (
+                  filteredMeds.map((med) => (
                     <button
                       type="button"
-                      onClick={() => handleRemoveItem(item.medicineId)}
-                      className="text-slate-450 hover:text-rose-450 p-1 rounded-md hover:bg-rose-500/10 transition-colors cursor-pointer"
-                      title="Remove Row"
+                      key={med.id}
+                      onClick={() => handleAddItem(med)}
+                      className="p-4 text-left bg-[#F7F9FA] hover:bg-[#EDF6F5] border border-[#DCE4E8] hover:border-[#0D6E64]/40 rounded-lg transition-colors cursor-pointer flex flex-col justify-between gap-3"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <div className="flex items-start justify-between gap-2 w-full">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-[#0F1F24] truncate">
+                            {med.name} <span className="font-normal text-[#5C7077]">{med.strength}</span>
+                          </p>
+                          <p className="text-xs text-[#5C7077] truncate">{med.genericName}</p>
+                        </div>
+                        <span className="font-mono tabular-nums text-sm font-semibold text-[#0F1F24] shrink-0">
+                          ${med.price.toFixed(2)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between w-full text-xs text-[#5C7077] border-t border-[#DCE4E8] pt-2">
+                        <span className="font-mono tabular-nums">
+                          {med.stock} in stock{med.requiresPrescription ? " · Rx" : ""}
+                        </span>
+                        <span className="inline-flex items-center gap-0.5 font-medium text-[#0D6E64]">
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>Add</span>
+                        </span>
+                      </div>
                     </button>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Checkout Slip */}
+            <form
+              onSubmit={handleCheckout}
+              className="lg:col-span-5 bg-white border border-[#DCE4E8] rounded-xl p-5 space-y-5"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-[#0F1F24]">Checkout Slip</h2>
+                <span className="text-xs text-[#5C7077]">Served by {staffName}</span>
+              </div>
+
+              {/* Line items */}
+              <div className="divide-y divide-[#EBF0F2] max-h-52 overflow-y-auto">
+                {selectedItems.length === 0 ? (
+                  <p className="py-8 text-center text-sm text-[#5C7077]">
+                    Select medicines on the left to start an invoice.
+                  </p>
+                ) : (
+                  selectedItems.map((item) => (
+                    <div key={item.medicineId} className="py-3 flex items-center justify-between gap-3 text-sm">
+                      <div className="min-w-0 flex-1">
+                        <p className="font-medium text-[#0F1F24] truncate">{item.name}</p>
+                        <p className="text-xs text-[#5C7077] font-mono tabular-nums">
+                          ${item.price.toFixed(2)} each
+                        </p>
+                      </div>
+                      <input
+                        type="number"
+                        min="1"
+                        value={item.qty}
+                        onChange={(e) => handleUpdateQty(item.medicineId, e.target.value)}
+                        aria-label={`Quantity for ${item.name}`}
+                        className="w-14 px-2 py-1 text-center font-mono tabular-nums text-xs border border-[#DCE4E8] rounded-md focus:outline-none focus:border-[#0D6E64]"
+                      />
+                      <span className="font-mono tabular-nums font-medium text-[#0F1F24] w-16 text-right">
+                        ${item.total.toFixed(2)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedItems((prev) => prev.filter((i) => i.medicineId !== item.medicineId))
+                        }
+                        className="p-1 text-[#5C7077] hover:text-[#B91C1C] cursor-pointer"
+                        aria-label={`Remove ${item.name}`}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Patient inputs */}
+              <div className="space-y-3 pt-4 border-t border-[#DCE4E8]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#33474E] mb-1">Patient name</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="John Doe"
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      className="w-full px-3 py-2 text-sm border border-[#DCE4E8] rounded-lg focus:outline-none focus:border-[#0D6E64]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#33474E] mb-1">Phone number</label>
+                    <input
+                      type="tel"
+                      placeholder="+1 (555) 123-4567"
+                      value={customerPhone}
+                      onChange={(e) => setCustomerPhone(e.target.value)}
+                      className="w-full px-3 py-2 text-sm border border-[#DCE4E8] rounded-lg focus:outline-none focus:border-[#0D6E64]"
+                    />
                   </div>
                 </div>
-              ))
-            )}
+
+                <div>
+                  <label className="block text-xs font-medium text-[#33474E] mb-1">Discount ($)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.10"
+                    value={discountField}
+                    onChange={(e) => setDiscountField(Number(e.target.value) || 0)}
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#DCE4E8] rounded-lg focus:outline-none focus:border-[#0D6E64]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#33474E] mb-1.5">Payment method</label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      { id: "Cash" as const, icon: Banknote },
+                      { id: "Card" as const, icon: CreditCard },
+                      { id: "Mobile Pay" as const, icon: Smartphone },
+                    ].map((m) => {
+                      const Icon = m.icon;
+                      const active = paymentMethod === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setPaymentMethod(m.id)}
+                          className={`py-2 px-2 rounded-lg border text-xs font-medium flex flex-col items-center gap-1 transition-colors cursor-pointer ${
+                            active
+                              ? "bg-[#EDF6F5] border-[#0D6E64] text-[#0D6E64]"
+                              : "bg-white border-[#DCE4E8] text-[#5C7077] hover:text-[#0F1F24]"
+                          }`}
+                        >
+                          <Icon className="h-3.5 w-3.5" />
+                          <span>{m.id}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Totals */}
+              <div className="space-y-2 pt-4 border-t border-[#DCE4E8] text-sm">
+                <div className="flex justify-between text-[#5C7077]">
+                  <span>Subtotal</span>
+                  <span className="font-mono tabular-nums">${billCalc.subtotal.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between text-[#5C7077]">
+                  <span>Sales Tax (5% VAT)</span>
+                  <span className="font-mono tabular-nums">${billCalc.tax.toFixed(2)}</span>
+                </div>
+                {billCalc.discount > 0 && (
+                  <div className="flex justify-between text-[#B91C1C]">
+                    <span>Discount</span>
+                    <span className="font-mono tabular-nums">-${billCalc.discount.toFixed(2)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between pt-2 border-t border-[#DCE4E8] text-base font-bold text-[#0F1F24]">
+                  <span>Total Due</span>
+                  <span className="font-mono tabular-nums text-[#0D6E64]">${billCalc.total.toFixed(2)}</span>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={selectedItems.length === 0 || isSyncing}
+                className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0D6E64] hover:bg-[#09564E] rounded-lg transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <Check className="h-4 w-4" />
+                <span>Complete Sale &amp; Issue Receipt</span>
+              </button>
+            </form>
+          </div>
+        </>
+      )}
+
+      {/* INVOICES SECTION */}
+      {section === "invoices" && (
+        <div className="space-y-5">
+          <div>
+            <h1 className="text-2xl font-bold tracking-[-0.02em] text-[#0F1F24]">
+              Invoices &amp; Receipts
+            </h1>
+            <p className="text-sm text-[#5C7077] mt-0.5">
+              Search completed transactions, update pending orders, or print patient receipts
+            </p>
+          </div>
+
+          <div className="bg-white border border-[#DCE4E8] rounded-xl overflow-hidden">
+            <div className="p-4 border-b border-[#DCE4E8]">
+              <div className="flex items-center gap-2 px-3 py-2 bg-[#F7F9FA] border border-[#DCE4E8] rounded-lg max-w-md focus-within:border-[#0D6E64] focus-within:bg-white">
+                <Search className="h-4 w-4 text-[#5C7077] shrink-0" />
+                <input
+                  type="text"
+                  placeholder="Search invoice number, patient, or phone..."
+                  value={invoiceSearch}
+                  onChange={(e) => setInvoiceSearch(e.target.value)}
+                  className="text-sm bg-transparent outline-none w-full text-[#0F1F24] placeholder-[#8A9AA3]"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#DCE4E8] bg-[#F7F9FA] text-xs font-semibold text-[#5C7077]">
+                    <th className="py-3 px-4">Invoice</th>
+                    <th className="py-3 px-4">Patient</th>
+                    <th className="py-3 px-4">Date</th>
+                    <th className="py-3 px-4">Payment</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Total</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EBF0F2] text-sm">
+                  {filteredInvoices.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-[#5C7077]">
+                        No invoices match your search.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredInvoices.map((inv) => (
+                      <tr key={inv.id} className="hover:bg-[#F7F9FA]">
+                        <td className="py-3 px-4 font-mono text-xs font-medium text-[#0F1F24]">
+                          {inv.invoiceNumber}
+                        </td>
+                        <td className="py-3 px-4">
+                          <p className="font-medium text-[#0F1F24]">{inv.customerName}</p>
+                          {inv.customerPhone && (
+                            <p className="text-xs text-[#5C7077]">{inv.customerPhone}</p>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-xs text-[#5C7077]">
+                          {inv.date}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-[#33474E]">{inv.paymentMethod}</td>
+                        <td className="py-3 px-4 text-xs font-medium capitalize">
+                          <span
+                            className={
+                              inv.status === "paid"
+                                ? "text-[#15803D]"
+                                : inv.status === "cancelled"
+                                ? "text-[#B91C1C]"
+                                : "text-[#B45309]"
+                            }
+                          >
+                            {inv.status}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#0F1F24]">
+                          ${inv.total.toFixed(2)}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          {inv.status === "pending" && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onUpdateInvoiceStatus(inv.id, "paid")}
+                                className="mr-2 text-xs font-medium text-[#0D6E64] hover:underline cursor-pointer"
+                              >
+                                Mark Paid
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onUpdateInvoiceStatus(inv.id, "cancelled")}
+                                className="mr-2 text-xs font-medium text-[#B91C1C] hover:underline cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setActiveInvoice(inv)}
+                            className="text-xs font-medium text-[#33474E] hover:text-[#0D6E64] cursor-pointer"
+                          >
+                            Receipt
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
+      )}
 
-      </div>
-
-      {/* POS Billing values & customer meta input card - 5 Columns */}
-      <div className="lg:col-span-5 space-y-6">
-        
-        {/* Patient Details & billing summary trigger */}
-        <form onSubmit={handleCheckout} className="bg-slate-950/40 backdrop-blur-md rounded-2xl border border-white/10 p-5 shadow-xl space-y-4 text-xs relative overflow-hidden">
-          <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-emerald-500/30 via-teal-500/20 to-transparent" />
+      {/* PRESCRIPTION QUEUE SECTION */}
+      {section === "prescriptions" && (
+        <div className="space-y-5">
           <div>
-            <h3 className="font-bold text-slate-200 text-sm tracking-tight flex items-center gap-1.5">
-              <Receipt className="h-4 w-4 text-emerald-400" />
-              Invoice Statement Core
-            </h3>
-            <p className="text-[11px] text-slate-400 font-medium">Capture details to print invoice voucher</p>
+            <h1 className="text-2xl font-bold tracking-[-0.02em] text-[#0F1F24]">
+              Prescription Queue
+            </h1>
+            <p className="text-sm text-[#5C7077] mt-0.5">
+              Review submitted prescriptions and verify dosage before dispensing
+            </p>
           </div>
 
-          <div className="space-y-3">
-            <div>
-              <label className="block text-slate-300 font-semibold mb-1">Customer / Patient Full Name</label>
-              <div className="flex items-center gap-2 border border-white/10 focus-within:border-emerald-500/30 rounded-xl px-2.5 py-1.5 bg-slate-900/50">
-                <User className="h-4 w-4 text-slate-400 shrink-0" />
-                <input
-                  type="text"
-                  placeholder="e.g. John Doe"
-                  value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  className="w-full bg-transparent outline-hidden text-slate-200 placeholder-slate-500"
-                  required
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-slate-300 font-semibold mb-1">Contact Phone Number</label>
-              <div className="flex items-center gap-2 border border-white/10 focus-within:border-emerald-500/30 rounded-xl px-2.5 py-1.5 bg-slate-900/50">
-                <Smartphone className="h-4 w-4 text-slate-400 shrink-0" />
-                <input
-                  type="tel"
-                  placeholder="e.g. +1 (555) 123-4567"
-                  value={customerPhone}
-                  onChange={(e) => setCustomerPhone(e.target.value)}
-                  className="w-full bg-transparent outline-hidden text-slate-200 placeholder-slate-500"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 pt-1">
-              <div>
-                <label className="block text-slate-350 font-semibold mb-1">Operator/Staff Name</label>
-                <input
-                  type="text"
-                  value={servedBy}
-                  onChange={(e) => setServedBy(e.target.value)}
-                  className="w-full border border-white/10 rounded-xl p-2 bg-white/5 text-slate-400 font-medium cursor-not-allowed outline-none font-semibold"
-                  disabled
-                />
-              </div>
-              <div>
-                <label className="block text-slate-300 font-semibold mb-1">Deducted Promo Discount ($)</label>
-                <input
-                  type="number"
-                  value={discountField}
-                  onChange={(e) => setDiscountField(Number(e.target.value) || 0)}
-                  className="w-full border border-white/10 focus:border-emerald-500/30 rounded-xl p-2 text-slate-200 bg-slate-900/50"
-                  min="0"
-                  step="0.1"
-                />
-              </div>
-            </div>
-
-            {/* Payment Method Selector */}
-            <div className="pt-2">
-              <label className="block text-slate-300 font-semibold mb-1.5">Selected Settlement Mode</label>
-              <div className="grid grid-cols-3 gap-2">
-                {["Cash", "Card", "Mobile Pay"].map((method) => (
-                  <button
-                    type="button"
-                    key={method}
-                    onClick={() => setPaymentMethod(method as any)}
-                    className={`p-2.5 border rounded-xl flex flex-col items-center gap-1 font-bold cursor-pointer transition-all ${
-                      paymentMethod === method
-                        ? "bg-gradient-to-r from-emerald-600 to-teal-600 text-white border-emerald-500/30 shadow-md shadow-emerald-900/20 font-black"
-                        : "bg-slate-900/40 text-slate-400 border-white/10 hover:bg-white/5"
-                    }`}
-                  >
-                    {method === "Card" ? <CreditCard className="h-3.5 w-3.5" /> : method === "Mobile Pay" ? <Smartphone className="h-3.5 w-3.5" /> : <DollarSign className="h-3.5 w-3.5" />}
-                    <span>{method}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Pricing Ledger details */}
-          <div className="bg-white/5 p-4 rounded-2xl border border-white/10 space-y-2 mt-4">
-            <div className="flex items-center justify-between text-slate-400">
-              <span>Gross Basket Subtotal</span>
-              <span className="font-mono text-slate-200">${billCalc.subtotal.toFixed(2)}</span>
-            </div>
-            <div className="flex items-center justify-between text-slate-400">
-              <span>National Sales Tax (5% VAT)</span>
-              <span className="font-mono text-slate-200">${billCalc.tax.toFixed(2)}</span>
-            </div>
-            {billCalc.discount > 0 && (
-              <div className="flex items-center justify-between text-rose-450 font-medium">
-                <span>Promotional Discount Deduction</span>
-                <span className="font-mono">-${billCalc.discount.toFixed(2)}</span>
-              </div>
-            )}
-            <div className="flex items-center justify-between border-t border-white/10 pt-2 text-slate-100 font-extrabold text-sm">
-              <span>Settled Statement Total</span>
-              <span className="font-mono text-base text-emerald-450 font-black">${billCalc.total.toFixed(2)}</span>
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            id="checkout-trigger-btn"
-            disabled={selectedItems.length === 0 || isSyncing}
-            className="w-full mt-2 py-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-sm rounded-xl transition-all shadow-lg hover:shadow-emerald-500/20 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-          >
-            <Check className="h-4 w-4 stroke-[3]" />
-            <span>Approve & Print Bill Receipt</span>
-          </button>
-        </form>
-
-        {/* Live Past Invoices / Tickets Audit Log */}
-        <div className="bg-slate-950/40 backdrop-blur-md rounded-2xl border border-white/10 p-5 shadow-xl space-y-4 text-xs relative overflow-hidden">
-          <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-emerald-500/30 via-teal-500/20 to-transparent" />
-          <div>
-            <h3 className="font-bold text-slate-200 text-sm tracking-tight">Vouchers History Log</h3>
-            <p className="text-[10px] text-slate-400 font-medium">Search complete checkout details and statements</p>
-          </div>
-
-          <div className="flex items-center gap-2 bg-slate-900/50 border border-white/10 rounded-xl px-2.5 py-1.5 focus-within:border-emerald-500/30">
-            <Search className="h-3.5 w-3.5 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Search by name, invoice ID..."
-              value={invoiceSearch}
-              onChange={(e) => setInvoiceSearch(e.target.value)}
-              className="text-[11px] text-slate-200 bg-transparent outline-hidden w-full placeholder-slate-500"
-            />
-          </div>
-
-          <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
-            {filteredInvoices.length === 0 ? (
-              <p className="text-center text-slate-400 py-4 font-medium">No past invoice logs matched.</p>
+          <div className="bg-white border border-[#DCE4E8] rounded-xl divide-y divide-[#EBF0F2]">
+            {prescriptions.length === 0 ? (
+              <p className="p-10 text-center text-sm text-[#5C7077]">No prescriptions queued.</p>
             ) : (
-              filteredInvoices.map((inv) => (
-                <button
-                  type="button"
-                  key={inv.id}
-                  onClick={() => setActiveInvoiceDetails(inv)}
-                  className="w-full p-2.5 text-left border border-white/10 hover:border-emerald-500/40 bg-white/5 rounded-xl hover:bg-white/10 transition-all flex items-center justify-between cursor-pointer group"
-                >
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-bold text-slate-200 text-[11px]">{inv.invoiceNumber}</span>
-                      <span className="text-[9px] px-1.5 rounded-full font-black bg-slate-950/80 text-emerald-400 uppercase border border-emerald-500/20">
-                        {inv.paymentMethod}
+              prescriptions.map((rx) => (
+                <div key={rx.id} className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <span className="font-semibold text-[#0F1F24]">{rx.customerName}</span>
+                      <span className="text-[#9AAAB4]">·</span>
+                      <span className="text-xs font-mono text-[#5C7077]">{rx.date}</span>
+                      <span className="text-[#9AAAB4]">·</span>
+                      <span
+                        className={`text-xs font-medium capitalize ${
+                          rx.status === "verified" || rx.status === "filled" ? "text-[#15803D]" : rx.status === "rejected" ? "text-[#B91C1C]" : "text-[#B45309]"
+                        }`}
+                      >
+                        {rx.status}
                       </span>
                     </div>
-                    <span className="text-slate-400 block tracking-tight font-semibold">Patient: {inv.customerName}</span>
-                    <span className="text-[10px] text-slate-400 block font-medium">{inv.date}</span>
+                    <p className="text-xs text-[#5C7077]">
+                      {(rx.extractedDetails || []).map((d) => `${d.medicineName} (${d.dosage})`).join(" · ") || "No line items attached"}
+                    </p>
                   </div>
-
-                  <div className="text-right">
-                    <span className="font-mono font-bold text-white block">${inv.total.toFixed(2)}</span>
-                    <span className="text-[9px] text-emerald-400 font-bold group-hover:underline flex items-center gap-0.5 justify-end mt-1">
-                      View Details
-                    </span>
-                  </div>
-                </button>
+                  {rx.status === "verified" && (
+                    <button
+                      type="button"
+                      onClick={() => onVerifyPrescription(rx.id, "filled")}
+                      className="px-3 py-1.5 text-xs font-medium text-[#0D6E64] bg-[#EDF6F5] hover:bg-[#DDEEEB] rounded-lg cursor-pointer shrink-0"
+                    >
+                      Mark Filled
+                    </button>
+                  )}
+                  {rx.status === "pending" && (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onVerifyPrescription(rx.id, "verified")}
+                        className="px-3 py-1.5 text-xs font-medium text-white bg-[#0D6E64] hover:bg-[#09564E] rounded-lg cursor-pointer"
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onVerifyPrescription(rx.id, "rejected")}
+                        className="px-3 py-1.5 text-xs font-medium text-[#B91C1C] bg-[#FEF2F2] hover:bg-[#FEE2E2] rounded-lg cursor-pointer"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  )}
+                </div>
               ))
             )}
           </div>
         </div>
+      )}
 
-      </div>
+      {/* SHELF & STOCK LOOKUP */}
+      {section === "lookup" && (
+        <div className="space-y-5">
+          <div>
+            <h1 className="text-2xl font-bold tracking-[-0.02em] text-[#0F1F24]">
+              Shelf &amp; Stock Lookup
+            </h1>
+            <p className="text-sm text-[#5C7077] mt-0.5">
+              Quick read-only access to aisle coordinates, stock levels, and warnings
+            </p>
+          </div>
+          <div className="bg-white border border-[#DCE4E8] rounded-xl overflow-hidden">
+            <div className="p-4 border-b border-[#DCE4E8]">
+              <div className="flex items-center gap-2 px-3 py-2 bg-[#F7F9FA] border border-[#DCE4E8] rounded-lg max-w-md">
+                <Search className="h-4 w-4 text-[#5C7077]" />
+                <input
+                  type="text"
+                  placeholder="Find medicine or generic formula..."
+                  value={medSearch}
+                  onChange={(e) => setMedSearch(e.target.value)}
+                  className="text-sm bg-transparent outline-none w-full text-[#0F1F24]"
+                />
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-[#DCE4E8] bg-[#F7F9FA] text-xs font-semibold text-[#5C7077]">
+                    <th className="py-3 px-4">Medicine</th>
+                    <th className="py-3 px-4">Generic</th>
+                    <th className="py-3 px-4">Shelf</th>
+                    <th className="py-3 px-4 text-right">Stock</th>
+                    <th className="py-3 px-4 text-right">Price</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EBF0F2]">
+                  {filteredMeds.map((med) => (
+                    <tr key={med.id} className="hover:bg-[#F7F9FA]">
+                      <td className="py-3 px-4 font-semibold text-[#0F1F24]">
+                        {med.name} <span className="font-normal text-[#5C7077]">{med.strength}</span>
+                      </td>
+                      <td className="py-3 px-4 text-[#33474E]">{med.genericName}</td>
+                      <td className="py-3 px-4 text-xs text-[#5C7077]">
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin className="h-3.5 w-3.5" />
+                          <span>{med.shelfLocation}</span>
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums">
+                        <span className={med.stock <= med.minStock ? "text-[#B91C1C] font-semibold" : "text-[#0F1F24]"}>
+                          {med.stock}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-[#0F1F24]">
+                        ${med.price.toFixed(2)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
 
-      {/* Bill / Invoice Details Print Preview overlay modal */}
+      {/* Printable Receipt Modal */}
       <AnimatePresence>
-        {activeInvoiceDetails && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
+        {activeInvoice && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#091315]/55 backdrop-blur-xs">
             <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
+              initial={{ opacity: 0, scale: 0.97 }}
               animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-slate-905 border border-white/10 rounded-2xl shadow-2xl overflow-hidden max-w-lg w-full flex flex-col max-h-[90vh] relative"
+              exit={{ opacity: 0, scale: 0.97 }}
+              className="w-full max-w-lg bg-white border border-[#DCE4E8] rounded-xl shadow-xl overflow-hidden max-h-[90vh] flex flex-col"
             >
-              <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-emerald-500 via-teal-500 to-transparent" />
-              
-              {/* Header controls (Non-printing UI) */}
-              <div className="px-6 py-4 bg-white/5 border-b border-white/10 flex items-center justify-between print:hidden">
-                <span className="font-bold text-slate-200 text-xs uppercase tracking-widest flex items-center gap-1.5">
-                  <Activity className="h-4 w-4 text-emerald-450" />
-                  Clinical Billing Station
-                </span>
+              <div className="px-6 py-4 border-b border-[#DCE4E8] flex items-center justify-between print:hidden">
+                <span className="text-sm font-semibold text-[#0F1F24]">Clinical Receipt Preview</span>
                 <div className="flex items-center gap-2">
-                  <button 
-                    onClick={handlePrintMock}
-                    className="flex items-center gap-1 px-3 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-lg text-[11px] font-bold cursor-pointer transition-colors"
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#0D6E64] hover:bg-[#09564E] rounded-lg cursor-pointer"
                   >
-                    <Printer className="h-3 w-3" />
-                    <span>Print Receipt</span>
+                    <Printer className="h-3.5 w-3.5" />
+                    <span>Print</span>
                   </button>
-                  <button 
-                    onClick={() => setActiveInvoiceDetails(null)} 
-                    className="text-slate-400 hover:text-white p-1 rounded-md hover:bg-white/5 transition-colors cursor-pointer"
+                  <button
+                    type="button"
+                    onClick={() => setActiveInvoice(null)}
+                    className="p-1.5 rounded-lg text-[#5C7077] hover:bg-[#F1F5F7] cursor-pointer"
                   >
-                    <X className="h-5 w-5" />
+                    <X className="h-4 w-4" />
                   </button>
                 </div>
               </div>
 
-              {/* Printable Invoice Container */}
-              <div className="p-6 overflow-y-auto space-y-6 text-xs text-slate-300 print:text-black print:bg-white flex-1" id="invoice-print-area">
-                
-                {/* Pharmacy letterhead */}
-                <div className="text-center space-y-1.5">
-                  <div className="inline-flex p-2 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded-xl mb-1 print:bg-slate-100 print:border-none print:text-black">
-                    <Activity className="h-6 w-6 stroke-[2.5]" />
-                  </div>
-                  <h2 className="text-base font-extrabold text-white print:text-black uppercase tracking-wide">PharmaCare Pharmacy Ltd</h2>
-                  <p className="text-[10px] text-slate-400 print:text-slate-600">120 Clinical Plaza Medical Drive, WA | Tel: (555) rx-sales</p>
-                  <div className="border-b border-double border-white/10 print:border-black/20 pt-2" />
+              <div className="p-8 overflow-y-auto space-y-6 text-sm text-[#0F1F24]">
+                <div className="text-center border-b border-[#DCE4E8] pb-4 space-y-1">
+                  <h2 className="text-lg font-bold tracking-tight">PharmaCare Pharmacy</h2>
+                  <p className="text-xs text-[#5C7077]">A product of ZH Labs · Clinical Billing Voucher</p>
                 </div>
 
-                {/* Patient / Ticket properties */}
-                <div className="grid grid-cols-2 gap-4 text-[11px] text-slate-400 print:text-slate-800 font-semibold">
-                  <div className="space-y-1">
-                    <span className="text-slate-500 print:text-slate-500 font-bold block uppercase text-[9px]">Receipt To</span>
-                    <span className="text-slate-200 print:text-black font-extrabold text-xs">{activeInvoiceDetails.customerName}</span>
-                    <p className="text-slate-400 print:text-slate-600 font-medium">{activeInvoiceDetails.customerPhone || "No contact digits registered"}</p>
+                <div className="grid grid-cols-2 gap-4 text-xs">
+                  <div>
+                    <p className="text-[#5C7077]">Billed to</p>
+                    <p className="font-semibold text-[#0F1F24] mt-0.5">{activeInvoice.customerName}</p>
+                    <p className="text-[#5C7077]">{activeInvoice.customerPhone || "No phone listed"}</p>
                   </div>
-                  <div className="space-y-1 text-right">
-                    <span className="text-slate-500 print:text-slate-500 font-bold block uppercase text-[9px]">Properties</span>
-                    <p className="text-slate-200 print:text-black"><span className="font-bold">INVOICE:</span> {activeInvoiceDetails.invoiceNumber}</p>
-                    <p className="text-slate-400 print:text-slate-650"><span className="font-bold">DATE:</span> {activeInvoiceDetails.date}</p>
-                    <p className="text-slate-400 print:text-slate-650"><span className="font-bold">METHOD:</span> {activeInvoiceDetails.paymentMethod}</p>
+                  <div className="text-right space-y-0.5 font-mono tabular-nums">
+                    <p>{activeInvoice.invoiceNumber}</p>
+                    <p className="text-[#5C7077]">{activeInvoice.date}</p>
+                    <p className="text-[#5C7077] font-sans">{activeInvoice.paymentMethod}</p>
                   </div>
                 </div>
 
-                {/* Line Items dynamic grid table */}
-                <div className="space-y-2">
-                  <div className="grid grid-cols-12 font-bold uppercase text-[9px] text-slate-500 print:text-slate-500 py-1.5 border-b border-white/10 print:border-black/10">
-                    <span className="col-span-6">Medicine Description</span>
-                    <span className="col-span-2 text-center">Price</span>
-                    <span className="col-span-2 text-center">Qty</span>
-                    <span className="col-span-2 text-right">Total</span>
-                  </div>
-
-                  <div className="divide-y divide-white/5 print:divide-black/10 border-b border-white/10 print:border-black/10 pb-2">
-                    {activeInvoiceDetails.items.map((it, idx) => (
-                      <div key={idx} className="grid grid-cols-12 py-2.5 text-[11px] hover:bg-white/5 print:hover:bg-transparent">
-                        <div className="col-span-6 font-bold text-slate-200 print:text-black">{it.name}</div>
-                        <div className="col-span-2 text-center font-mono text-slate-400 print:text-slate-700">${it.price.toFixed(2)}</div>
-                        <div className="col-span-2 text-center font-mono font-bold text-slate-300 print:text-slate-600">{it.qty}</div>
-                        <div className="col-span-2 text-right font-mono font-bold text-slate-200 print:text-black">${it.total.toFixed(2)}</div>
-                      </div>
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="border-y border-[#DCE4E8] text-[#5C7077]">
+                      <th className="py-2 text-left font-medium">Item</th>
+                      <th className="py-2 text-right font-medium">Price</th>
+                      <th className="py-2 text-right font-medium">Qty</th>
+                      <th className="py-2 text-right font-medium">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EBF0F2]">
+                    {(activeInvoice.items || []).map((it, idx) => (
+                      <tr key={idx}>
+                        <td className="py-2.5 font-medium">{it.name}</td>
+                        <td className="py-2.5 text-right font-mono tabular-nums">${it.price.toFixed(2)}</td>
+                        <td className="py-2.5 text-right font-mono tabular-nums">{it.qty}</td>
+                        <td className="py-2.5 text-right font-mono tabular-nums font-semibold">
+                          ${it.total.toFixed(2)}
+                        </td>
+                      </tr>
                     ))}
-                  </div>
-                </div>
+                  </tbody>
+                </table>
 
-                {/* Calculations summary row */}
-                <div className="w-1/2 ml-auto text-[11px] text-slate-400 print:text-slate-700 space-y-1.5">
-                  <div className="flex justify-between">
+                <div className="ml-auto w-56 space-y-1.5 text-xs pt-2 border-t border-[#DCE4E8]">
+                  <div className="flex justify-between text-[#5C7077]">
                     <span>Subtotal</span>
-                    <span className="font-mono text-slate-300 print:text-black">${activeInvoiceDetails.subtotal.toFixed(2)}</span>
+                    <span className="font-mono tabular-nums">${activeInvoice.subtotal.toFixed(2)}</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span>VAT Sales Tax (5%)</span>
-                    <span className="font-mono text-slate-300 print:text-black">${activeInvoiceDetails.tax.toFixed(2)}</span>
+                  <div className="flex justify-between text-[#5C7077]">
+                    <span>VAT (5%)</span>
+                    <span className="font-mono tabular-nums">${activeInvoice.tax.toFixed(2)}</span>
                   </div>
-                  {activeInvoiceDetails.discount > 0 && (
-                    <div className="flex justify-between text-rose-400 print:text-rose-600 font-bold">
-                      <span>Deduction Discount</span>
-                      <span className="font-mono">-${activeInvoiceDetails.discount.toFixed(2)}</span>
+                  {activeInvoice.discount > 0 && (
+                    <div className="flex justify-between text-[#B91C1C]">
+                      <span>Discount</span>
+                      <span className="font-mono tabular-nums">-${activeInvoice.discount.toFixed(2)}</span>
                     </div>
                   )}
-                  <div className="flex justify-between border-t border-white/10 print:border-black/20 pt-2 text-slate-200 print:text-black font-extrabold text-xs">
-                    <span>Total Amount Paid</span>
-                    <span className="font-mono text-emerald-400 print:text-emerald-700 font-black">${activeInvoiceDetails.total.toFixed(2)}</span>
+                  <div className="flex justify-between pt-2 border-t border-[#DCE4E8] text-sm font-bold">
+                    <span>Total Paid</span>
+                    <span className="font-mono tabular-nums">${activeInvoice.total.toFixed(2)}</span>
                   </div>
                 </div>
 
-                {/* Terminal warning legal disclaimer footer */}
-                <div className="pt-6 border-t border-white/10 print:border-black/10 text-center font-semibold text-[9px] text-slate-500 print:text-slate-500 space-y-1">
-                  <p>Voucher processed securely by {activeInvoiceDetails.servedBy}</p>
-                  <p>Thank you for choosing PharmaCare. Medicines non-refundable after dispenser seals are compromised.</p>
-                </div>
-
+                <p className="text-[11px] text-center text-[#5C7077] border-t border-[#DCE4E8] pt-4">
+                  Served by {activeInvoice.servedBy} · PharmaCare by ZH Labs
+                </p>
               </div>
-
-              {/* Close panel context footer (Non-printing UI) */}
-              <div className="p-4 bg-white/5 border-t border-white/10 flex justify-end print:hidden">
-                <button
-                  onClick={() => setActiveInvoiceDetails(null)}
-                  className="px-5 py-2 bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs rounded-xl cursor-pointer transition-colors"
-                >
-                  Close &amp; Dismiss
-                </button>
-              </div>
-
             </motion.div>
           </div>
         )}
       </AnimatePresence>
-
     </div>
   );
 }

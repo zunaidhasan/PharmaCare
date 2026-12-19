@@ -1,300 +1,605 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { Role, Medicine, Prescription, Invoice } from "./types";
-import Header from "./components/Header";
-import AdminDashboard from "./components/AdminDashboard";
-import StaffDashboard from "./components/StaffDashboard";
-import CustomerDashboard from "./components/CustomerDashboard";
-import { Activity, ShieldAlert, CheckCircle } from "lucide-react";
+import {
+  LayoutDashboard,
+  Package,
+  FileCheck,
+  Users,
+  Settings,
+  ShoppingCart,
+  Receipt,
+  ClipboardList,
+  MapPin,
+  Upload,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+} from "lucide-react";
+import {
+  Role,
+  AuthUser,
+  Medicine,
+  Prescription,
+  Invoice,
+  OrderItem,
+  PublicSummary,
+} from "./types";
+import LandingPage from "./components/LandingPage";
+import LoginConsole from "./components/LoginConsole";
+import WorkspaceShell, { NavItem } from "./components/WorkspaceShell";
+import AdminDashboard, { AdminSection } from "./components/AdminDashboard";
+import StaffDashboard, { StaffSection } from "./components/StaffDashboard";
+import CustomerDashboard, { CustomerSection } from "./components/CustomerDashboard";
+
+type AppView = "landing" | "login" | "app";
+
+interface ToastState {
+  message: string;
+  tone: "success" | "error";
+}
 
 export default function App() {
-  const [role, setRole] = useState<Role>(Role.Admin);
+  const [view, setView] = useState<AppView>("landing");
+  const [preferredRole, setPreferredRole] = useState<Role | undefined>(undefined);
+
+  // In-memory auth session (never persisted to localStorage)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+
+  // Active workspace sidebar section
+  const [activeNav, setActiveNav] = useState<string>("overview");
+
+  // Public landing summary
+  const [publicSummary, setPublicSummary] = useState<PublicSummary | null>(null);
+
+  // Protected pharmacy state
   const [medicines, setMedicines] = useState<Medicine[]>([]);
   const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
-  
-  const [isLoading, setIsLoading] = useState(true);
+  const [users, setUsers] = useState<AuthUser[]>([]);
+
+  const [isLoadingData, setIsLoadingData] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [errorMessage, setErrorMessage] = useState("");
-  const [successMessage, setSuccessMessage] = useState("");
+  const [toast, setToast] = useState<ToastState | null>(null);
 
-  // Fetch full state from backend Express DB
-  const fetchDbState = async (silent = false) => {
-    if (!silent) setIsLoading(true);
-    try {
-      const response = await fetch("/api/pharmacy/data");
-      if (!response.ok) throw new Error("HTTP connection to backend server failed");
-      const data = await response.json();
-      setMedicines(data.medicines || []);
-      setPrescriptions(data.prescriptions || []);
-      setInvoices(data.invoices || []);
-      setErrorMessage("");
-    } catch (err: any) {
-      console.error("Backend offline, falling back to local memory simulation", err);
-      setErrorMessage("Express backend server is cold-starting or offline. Actions will run in local storage fallback.");
-    } finally {
-      if (!silent) setIsLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchDbState();
+  const notify = useCallback((message: string, tone: "success" | "error" = "success") => {
+    setToast({ message, tone });
+    setTimeout(() => {
+      setToast((prev) => (prev?.message === message ? null : prev));
+    }, 4000);
   }, []);
 
-  // Show a temporary success toast
-  const showToast = (message: string) => {
-    setSuccessMessage(message);
-    setTimeout(() => {
-      setSuccessMessage("");
-    }, 4000);
+  const refreshPublicSummary = useCallback((medList: Medicine[]) => {
+    const categories = Array.from(new Set(medList.map((m) => m.category)));
+    const prescriptionItems = medList.filter((m) => m.requiresPrescription).length;
+    setPublicSummary({
+      totalMedicines: medList.length,
+      totalCategories: categories.length,
+      categories,
+      prescriptionItems,
+      otcItems: medList.length - prescriptionItems,
+    });
+  }, []);
+
+  // Load safe aggregate catalog metrics for the Landing Page
+  useEffect(() => {
+    fetch("/api/pharmacy/public-summary")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data) setPublicSummary(data);
+      })
+      .catch(() => {
+        // Silent fallback to defaults on LandingPage
+      });
+  }, []);
+
+  // Enforce guard: any management view must pass through Login Console
+  const effectiveView: AppView = view === "app" && (!authToken || !currentUser) ? "login" : view;
+
+  const navigateToLogin = (role?: Role) => {
+    setPreferredRole(role);
+    setView("login");
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  // 1. Add / Update Medicine
+  const navigateToHome = () => {
+    setView("landing");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const fetchProtectedData = useCallback(
+    async (token: string) => {
+      setIsLoadingData(true);
+      try {
+        const res = await fetch("/api/pharmacy/data", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.status === 401) {
+          setAuthToken(null);
+          setCurrentUser(null);
+          setView("login");
+          notify("Session expired. Please sign in again.", "error");
+          return;
+        }
+        const data = await res.json();
+        setMedicines(data.medicines || []);
+        setPrescriptions(data.prescriptions || []);
+        setInvoices(data.invoices || []);
+        setUsers(data.users || []);
+      } catch {
+        notify("Unable to load pharmacy records from the server.", "error");
+      } finally {
+        setIsLoadingData(false);
+      }
+    },
+    [notify]
+  );
+
+  const handleAuthenticated = (token: string, user: AuthUser) => {
+    setAuthToken(token);
+    setCurrentUser(user);
+    if (user.role === Role.Admin) {
+      setActiveNav("overview");
+    } else if (user.role === Role.Staff) {
+      setActiveNav("pos");
+    } else {
+      setActiveNav("catalog");
+    }
+    setView("app");
+    notify(`Signed in as ${user.name} (${user.role}).`);
+    fetchProtectedData(token);
+  };
+
+  const handleSignOut = async () => {
+    if (authToken) {
+      try {
+        await fetch("/api/auth/logout", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+      } catch {
+        // Proceed with local session clear regardless
+      }
+    }
+    setAuthToken(null);
+    setCurrentUser(null);
+    setMedicines([]);
+    setPrescriptions([]);
+    setInvoices([]);
+    setUsers([]);
+    setPreferredRole(undefined);
+    setView("login");
+    notify("You have been signed out.");
+  };
+
+  const authHeaders = useMemo(
+    () => ({
+      "Content-Type": "application/json",
+      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+    }),
+    [authToken]
+  );
+
+  // Admin: Add / Update Medicine
   const handleAddOrUpdateMedicine = async (med: Medicine) => {
+    if (!authToken) return;
     setIsSyncing(true);
     try {
-      const response = await fetch("/api/pharmacy/medicines", {
+      const res = await fetch("/api/pharmacy/medicines", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(med)
+        headers: authHeaders,
+        body: JSON.stringify(med),
       });
-      const data = await response.json();
-      if (data.success) {
+      const data = await res.json();
+      if (res.ok && data.success) {
         setMedicines(data.medicines);
-        showToast(`Stock database updated successfully: "${med.name}"`);
+        refreshPublicSummary(data.medicines);
+        notify(`Saved "${med.name}" to inventory ledger.`);
+      } else {
+        notify(data.message || "Could not save medicine.", "error");
       }
-    } catch (err) {
-      console.error(err);
-      setErrorMessage("Could not update medicine record.");
+    } catch {
+      notify("Network error while saving medicine.", "error");
     } finally {
       setIsSyncing(false);
     }
   };
 
-  // 2. Delete Medicine
+  // Admin: Delete Medicine
   const handleDeleteMedicine = async (id: string) => {
-    const confirmDelete = window.confirm("Are you sure you want to delete this medicine product from active catalog?");
-    if (!confirmDelete) return;
-
+    if (!authToken) return;
     setIsSyncing(true);
     try {
-      const response = await fetch(`/api/pharmacy/medicines/${id}`, {
-        method: "DELETE"
+      const res = await fetch(`/api/pharmacy/medicines/${id}`, {
+        method: "DELETE",
+        headers: authHeaders,
       });
-      const data = await response.json();
-      if (data.success) {
+      const data = await res.json();
+      if (res.ok && data.success) {
         setMedicines(data.medicines);
-        showToast("Medicine record successfully deleted.");
+        refreshPublicSummary(data.medicines);
+        notify("Medicine removed from active catalog.");
+      } else {
+        notify(data.message || "Could not remove medicine.", "error");
       }
-    } catch (err) {
-      console.error(err);
-      setErrorMessage("Could not remove catalog item.");
+    } catch {
+      notify("Network error while deleting medicine.", "error");
     } finally {
       setIsSyncing(false);
     }
   };
 
-  // 3. User uploading or triggering active Prescription
-  const handleUploadPrescription = async (prescription: Prescription) => {
+  // Prescription verification (Admin / Staff)
+  const handleVerifyPrescription = async (id: string, status: "verified" | "rejected" | "filled") => {
+    if (!authToken) return;
     setIsSyncing(true);
     try {
-      const response = await fetch("/api/pharmacy/prescriptions", {
+      const res = await fetch("/api/pharmacy/prescriptions", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(prescription)
+        headers: authHeaders,
+        body: JSON.stringify({ id, status }),
       });
-      const data = await response.json();
-      if (data.success) {
+      const data = await res.json();
+      if (res.ok && data.success) {
         setPrescriptions(data.prescriptions);
-        showToast("Awaiting Validation: Smart Rx details recorded.");
+        notify(`Prescription marked as ${status}.`);
+      } else {
+        notify(data.message || "Could not update prescription status.", "error");
       }
-    } catch (err) {
-      console.error(err);
-      setErrorMessage("Rx upload catalog sync failed.");
+    } catch {
+      notify("Network error while updating prescription.", "error");
     } finally {
       setIsSyncing(false);
     }
   };
 
-  // 4. Verification and signature approving by Pharmacist
-  const handleVerifyPrescription = async (id: string, status: "verified" | "rejected") => {
+  // Customer: Upload Prescription
+  const handleUploadPrescription = async (prescription: Prescription): Promise<boolean> => {
+    if (!authToken) return false;
     setIsSyncing(true);
     try {
-      // Find the prescription
-      const targetRx = prescriptions.find(p => p.id === id);
-      if (!targetRx) return;
-
-      const updatedRx = { ...targetRx, status };
-      const response = await fetch("/api/pharmacy/prescriptions", {
+      const res = await fetch("/api/pharmacy/prescriptions", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(updatedRx)
+        headers: authHeaders,
+        body: JSON.stringify(prescription),
       });
-      const data = await response.json();
-      if (data.success) {
+      const data = await res.json();
+      if (res.ok && data.success) {
         setPrescriptions(data.prescriptions);
-        showToast(`Prescription status changed to: ${status.toUpperCase()}`);
+        notify("Prescription submitted for pharmacist verification.");
+        return true;
       }
-    } catch (err) {
-      console.error(err);
-      setErrorMessage("Failed to authorize validation trigger.");
+      notify(data.message || "Could not submit prescription.", "error");
+      return false;
+    } catch {
+      notify("Network error while submitting prescription.", "error");
+      return false;
     } finally {
       setIsSyncing(false);
     }
   };
 
-  // 5. Checkout billing order / Dynamic sales subtraction
-  const handleAddOrder = async (invoicePayload: any) => {
+  // Admin / Staff POS Order
+  const handleAddOrder = async (invoicePayload: {
+    customerName: string;
+    customerPhone: string;
+    items: OrderItem[];
+    discount: number;
+    paymentMethod: "Cash" | "Card" | "Mobile Pay";
+  }): Promise<boolean> => {
+    if (!authToken) return false;
     setIsSyncing(true);
     try {
-      const response = await fetch("/api/pharmacy/orders", {
+      const res = await fetch("/api/pharmacy/orders", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(invoicePayload)
+        headers: authHeaders,
+        body: JSON.stringify(invoicePayload),
       });
-      const data = await response.json();
-      if (data.success) {
+      const data = await res.json();
+      if (res.ok && data.success) {
         setMedicines(data.medicines);
         setInvoices(data.invoices);
-        showToast(`Invoice successfully created: ${data.invoice.invoiceNumber}`);
+        notify(`Issued invoice ${data.invoice.invoiceNumber}.`);
+        return true;
       }
-    } catch (err) {
-      console.error(err);
-      setErrorMessage("Failed to record sales ticket details.");
+      notify(data.message || "Could not complete sale.", "error");
+      return false;
+    } catch {
+      notify("Network error while recording invoice.", "error");
+      return false;
     } finally {
       setIsSyncing(false);
     }
   };
 
-  // 6. Reset database seeds
+  // Customer Order Request
+  const handleCustomerOrder = async (items: { medicineId: string; qty: number }[]): Promise<boolean> => {
+    if (!authToken) return false;
+    setIsSyncing(true);
+    try {
+      const res = await fetch("/api/pharmacy/customer-orders", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ items }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setMedicines(data.medicines);
+        setInvoices(data.invoices);
+        notify(`Order request ${data.invoice.invoiceNumber} submitted for review.`);
+        return true;
+      }
+      notify(data.message || "Could not place order.", "error");
+      return false;
+    } catch {
+      notify("Network error while placing order.", "error");
+      return false;
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  // Update invoice status (Admin / Staff)
+  const handleUpdateInvoiceStatus = async (id: string, status: "paid" | "pending" | "cancelled") => {
+    if (!authToken) return;
+    setIsSyncing(true);
+    try {
+      const res = await fetch("/api/pharmacy/invoices/status", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ id, status }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setInvoices(data.invoices);
+        notify(`Invoice status updated to ${status}.`);
+      } else {
+        notify(data.message || "Could not update invoice status.", "error");
+      }
+    } catch {
+      notify("Network error while updating invoice.", "error");
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  // Admin: Create Staff/Admin/Customer Account
+  const handleCreateUser = async (payload: {
+    name: string;
+    email: string;
+    password: string;
+    role: Role;
+    phone: string;
+  }): Promise<string | null> => {
+    if (!authToken) return "Not authenticated.";
+    setIsSyncing(true);
+    try {
+      const res = await fetch("/api/auth/staff", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setUsers(data.users);
+        notify(`Created ${payload.role} account for ${payload.name}.`);
+        return null;
+      }
+      return data.message || "Could not create account.";
+    } catch {
+      return "Network error while creating account.";
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  // Admin: Delete user
+  const handleDeleteUser = async (id: string) => {
+    if (!authToken) return;
+    setIsSyncing(true);
+    try {
+      const res = await fetch(`/api/auth/users/${id}`, {
+        method: "DELETE",
+        headers: authHeaders,
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setUsers(data.users);
+        notify("User account removed.");
+      } else {
+        notify(data.message || "Could not remove user account.", "error");
+      }
+    } catch {
+      notify("Network error while removing user.", "error");
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  // Admin: Reset seed data
   const handleResetDatabase = async () => {
-    const confirmReset = window.confirm("Reset active database stores to reference seeds?");
-    if (!confirmReset) return;
-
+    if (!authToken) return;
     setIsSyncing(true);
     try {
-      const response = await fetch("/api/pharmacy/reset", { method: "POST" });
-      const data = await response.json();
-      if (data.success) {
+      const res = await fetch("/api/pharmacy/reset", {
+        method: "POST",
+        headers: authHeaders,
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
         setMedicines(data.medicines);
         setPrescriptions(data.prescriptions);
         setInvoices(data.invoices);
-        showToast("Pharmacy Store Ledger resynchronized to clinic seeds!");
+        setUsers(data.users || users);
+        refreshPublicSummary(data.medicines);
+        notify("Catalog and ledger restored to reference seeds.");
+      } else {
+        notify(data.message || "Reset failed.", "error");
       }
-    } catch (err) {
-      console.error(err);
-      setErrorMessage("Reset action failed.");
+    } catch {
+      notify("Network error while resetting database.", "error");
     } finally {
       setIsSyncing(false);
     }
   };
+
+  const pendingRxCount = useMemo(
+    () => prescriptions.filter((p) => p.status === "pending").length,
+    [prescriptions]
+  );
+
+  const navItems: NavItem[] = useMemo(() => {
+    if (!currentUser) return [];
+    if (currentUser.role === Role.Admin) {
+      return [
+        { id: "overview", label: "Overview", icon: LayoutDashboard },
+        { id: "inventory", label: "Inventory Ledger", icon: Package, count: medicines.length },
+        { id: "prescriptions", label: "Rx Verification", icon: FileCheck, count: pendingRxCount },
+        { id: "pos", label: "Point of Sale", icon: ShoppingCart },
+        { id: "invoices", label: "Invoices", icon: Receipt, count: invoices.length },
+        { id: "team", label: "Team Accounts", icon: Users, count: users.length },
+        { id: "settings", label: "Data Controls", icon: Settings },
+      ];
+    }
+    if (currentUser.role === Role.Staff) {
+      return [
+        { id: "pos", label: "Point of Sale", icon: ShoppingCart },
+        { id: "invoices", label: "Invoices", icon: Receipt, count: invoices.length },
+        { id: "prescriptions", label: "Rx Queue", icon: ClipboardList, count: pendingRxCount },
+        { id: "lookup", label: "Shelf Lookup", icon: MapPin },
+      ];
+    }
+    return [
+      { id: "catalog", label: "Medicine Catalog", icon: Package },
+      { id: "upload", label: "Upload Prescription", icon: Upload },
+      { id: "orders", label: "My Orders & Rx", icon: Receipt },
+    ];
+  }, [currentUser, medicines.length, pendingRxCount, invoices.length, users.length]);
+
+  const workspaceLabel = currentUser
+    ? currentUser.role === Role.Admin
+      ? "Admin Console"
+      : currentUser.role === Role.Staff
+      ? "Staff Portal"
+      : "Patient Portal"
+    : "";
 
   return (
-    <div className="min-h-screen bg-[#0f172a] text-slate-100 flex flex-col font-sans select-none antialiased relative overflow-hidden">
-      
-      {/* Decorative Mesh Gradient Background */}
-      <div className="absolute -top-40 -left-40 w-96 h-96 bg-purple-600/15 rounded-full blur-[120px] pointer-events-none"></div>
-      <div className="absolute top-1/2 left-1/3 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[600px] bg-blue-600/10 rounded-full blur-[150px] pointer-events-none"></div>
-      <div className="absolute -bottom-40 -right-40 w-96 h-96 bg-emerald-600/15 rounded-full blur-[120px] pointer-events-none"></div>
+    <>
+      {effectiveView === "landing" && (
+        <LandingPage summary={publicSummary} onNavigateLogin={navigateToLogin} />
+      )}
 
-      {/* Universal header layout */}
-      <Header 
-        currentRole={role} 
-        setRole={setRole} 
-        onReset={handleResetDatabase} 
-        isSyncing={isSyncing} 
-      />
+      {effectiveView === "login" && (
+        <LoginConsole
+          preferredRole={preferredRole}
+          onBackToLanding={navigateToHome}
+          onAuthenticated={handleAuthenticated}
+        />
+      )}
 
-      {/* Main Sandbox boundaries */}
-      <main className="flex-1 p-4 md:p-6 max-w-7xl mx-auto w-full z-10">
-        
-        {/* Sync or Error alerts overlay */}
-        <AnimatePresence>
-          {errorMessage && (
-            <motion.div 
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: "auto", opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              className="mb-4 p-3.5 bg-rose-500/10 text-rose-350 border border-rose-500/20 rounded-xl flex items-center gap-2 text-xs font-semibold backdrop-blur-sm shadow-md"
-            >
-              <ShieldAlert className="h-4 w-4 shrink-0 text-rose-400" />
-              <span>{errorMessage}</span>
-            </motion.div>
-          )}
-
-          {successMessage && (
-            <motion.div 
-              initial={{ y: 20, opacity: 0 }}
-              animate={{ y: 0, opacity: 1 }}
-              exit={{ y: 20, opacity: 0 }}
-              className="fixed bottom-4 right-4 z-50 p-4 bg-slate-900/80 text-white rounded-2xl shadow-[0_10px_30px_rgba(0,0,0,0.5)] border border-white/10 backdrop-blur-xl flex items-center gap-3 text-xs"
-            >
-              <CheckCircle className="h-4.5 w-4.5 text-emerald-400 stroke-[2.5]" />
-              <span className="font-bold">{successMessage}</span>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Dynamic Workspace Router */}
-        {isLoading ? (
-          <div className="h-96 flex flex-col items-center justify-center space-y-4">
-            <div className="relative flex items-center justify-center">
-              <div className="absolute w-12 h-12 rounded-full border-4 border-emerald-500/20 animate-ping"></div>
-              <Activity className="h-10 w-10 text-emerald-400 animate-spin relative" />
+      {effectiveView === "app" && currentUser && authToken && (
+        <WorkspaceShell
+          user={currentUser}
+          workspaceLabel={workspaceLabel}
+          navItems={navItems}
+          activeNav={activeNav}
+          onSelectNav={setActiveNav}
+          onSignOut={handleSignOut}
+          onBackHome={navigateToHome}
+        >
+          {isLoadingData ? (
+            <div className="h-80 flex flex-col items-center justify-center gap-3 text-sm text-[#5C7077]">
+              <Loader2 className="h-6 w-6 text-[#0D6E64] animate-spin" />
+              <span>Loading pharmacy workspace...</span>
             </div>
-            <h3 className="font-extrabold text-sm text-slate-100">Refining active drugstore database...</h3>
-            <p className="text-xs text-slate-400">Loading comprehensive ledger datasets</p>
-          </div>
-        ) : (
-          <div className="py-2">
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={role}
-                initial={{ opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -12 }}
-                transition={{ duration: 0.18 }}
-              >
-                {role === Role.Admin && (
-                  <AdminDashboard
-                    medicines={medicines}
-                    prescriptions={prescriptions}
-                    invoices={invoices}
-                    onAddOrUpdateMedicine={handleAddOrUpdateMedicine}
-                    onDeleteMedicine={handleDeleteMedicine}
-                    onVerifyPrescription={handleVerifyPrescription}
-                  />
-                )}
+          ) : currentUser.role === Role.Admin ? (
+            activeNav === "pos" || activeNav === "invoices" ? (
+              <StaffDashboard
+                section={activeNav as StaffSection}
+                medicines={medicines}
+                invoices={invoices}
+                prescriptions={prescriptions}
+                staffName={currentUser.name}
+                isSyncing={isSyncing}
+                onAddOrder={handleAddOrder}
+                onUpdateInvoiceStatus={handleUpdateInvoiceStatus}
+                onVerifyPrescription={handleVerifyPrescription}
+                onNotify={notify}
+              />
+            ) : (
+              <AdminDashboard
+                section={activeNav as AdminSection}
+                onChangeSection={(sec) => setActiveNav(sec)}
+                medicines={medicines}
+                prescriptions={prescriptions}
+                invoices={invoices}
+                users={users}
+                currentUserId={currentUser.id}
+                isSyncing={isSyncing}
+                onAddOrUpdateMedicine={handleAddOrUpdateMedicine}
+                onDeleteMedicine={handleDeleteMedicine}
+                onVerifyPrescription={handleVerifyPrescription}
+                onCreateUser={handleCreateUser}
+                onDeleteUser={handleDeleteUser}
+                onResetDatabase={handleResetDatabase}
+              />
+            )
+          ) : currentUser.role === Role.Staff ? (
+            <StaffDashboard
+              section={activeNav as StaffSection}
+              medicines={medicines}
+              invoices={invoices}
+              prescriptions={prescriptions}
+              staffName={currentUser.name}
+              isSyncing={isSyncing}
+              onAddOrder={handleAddOrder}
+              onUpdateInvoiceStatus={handleUpdateInvoiceStatus}
+              onVerifyPrescription={handleVerifyPrescription}
+              onNotify={notify}
+            />
+          ) : (
+            <CustomerDashboard
+              section={activeNav as CustomerSection}
+              onChangeSection={(sec) => setActiveNav(sec)}
+              authToken={authToken}
+              customerName={currentUser.name}
+              medicines={medicines}
+              prescriptions={prescriptions}
+              invoices={invoices}
+              isSyncing={isSyncing}
+              onUploadPrescription={handleUploadPrescription}
+              onPlaceOrder={handleCustomerOrder}
+              onNotify={notify}
+            />
+          )}
+        </WorkspaceShell>
+      )}
 
-                {role === Role.Staff && (
-                  <StaffDashboard
-                    medicines={medicines}
-                    invoices={invoices}
-                    onAddOrder={handleAddOrder}
-                    isSyncing={isSyncing}
-                  />
-                )}
-
-                {role === Role.Customer && (
-                  <CustomerDashboard
-                    medicines={medicines}
-                    onUploadPrescription={handleUploadPrescription}
-                    onPlaceSimulatedOrder={handleAddOrder}
-                    isSyncing={isSyncing}
-                  />
-                )}
-              </motion.div>
-            </AnimatePresence>
-          </div>
+      {/* Global Toast Notification */}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 16 }}
+            transition={{ duration: 0.18 }}
+            role="status"
+            className={`fixed bottom-5 right-5 z-[60] max-w-sm px-4 py-3 rounded-lg border shadow-lg text-sm flex items-center gap-2.5 print:hidden ${
+              toast.tone === "error"
+                ? "bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]"
+                : "bg-[#0D1B1E] border-[#1F3A40] text-white"
+            }`}
+          >
+            {toast.tone === "error" ? (
+              <AlertCircle className="h-4 w-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 text-[#7AD2C6] shrink-0" />
+            )}
+            <span>{toast.message}</span>
+          </motion.div>
         )}
-
-      </main>
-
-      {/* Humble Footer info */}
-      <footer className="py-4 border-t border-white/5 text-center text-[10px] text-slate-500 font-medium z-10 bg-slate-950/20 backdrop-blur-md">
-        <p>PharmaCare Core DMS • Sandbox Live Server environment v1.0 • Node/Express Backend running on port 3000</p>
-      </footer>
-
-    </div>
+      </AnimatePresence>
+    </>
   );
 }

@@ -4,6 +4,15 @@ export enum Role {
   Customer = "Customer"
 }
 
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+  role: Role;
+  phone?: string;
+  createdAt: string;
+}
+
 export interface Medicine {
   id: string;
   name: string;
@@ -26,14 +35,16 @@ export interface ExtractedMedicine {
   qty: number;
   confidence: number; // 0 to 1
   matchedInventoryId?: string;
+  inventoryItem?: Medicine;
 }
 
 export interface Prescription {
   id: string;
+  userId?: string;
   customerName: string;
   doctorName?: string;
   date: string;
-  imageUrl?: string; // base64 representation or standard placeholder
+  imageUrl?: string;
   extractedDetails: ExtractedMedicine[];
   status: "pending" | "verified" | "filled" | "rejected";
   notes?: string;
@@ -50,6 +61,7 @@ export interface OrderItem {
 export interface Invoice {
   id: string;
   invoiceNumber: string;
+  userId?: string;
   customerName: string;
   customerPhone: string;
   date: string;
@@ -63,8 +75,17 @@ export interface Invoice {
   servedBy: string;
 }
 
+export interface PublicSummary {
+  totalMedicines: number;
+  totalCategories: number;
+  categories: string[];
+  prescriptionItems: number;
+  otcItems: number;
+}
+
 export interface AppState {
   medicines: Medicine[];
   prescriptions: Prescription[];
   invoices: Invoice[];
+  users?: AuthUser[];
 }
